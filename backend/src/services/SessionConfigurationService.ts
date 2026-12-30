@@ -22,6 +22,15 @@ export interface SessionConfigRequest {
   roundConfigurations: RoundConfig[];
 }
 
+export interface QuizPreset {
+  name: string;
+  totalRounds: number;
+  roundConfigurations: (RoundConfig & { themeName: string })[];
+}
+
+// Themes named "<preset name> - Ronde <n>[: <round title>]" form one preset
+const PRESET_THEME_PATTERN = /^(.+?)\s+-\s+(?:Ronde|Round)\s+(\d+)\b/i;
+
 export class SessionConfigurationService {
   private sessionConfigRepository;
   private themeRepository;
@@ -35,6 +44,61 @@ export class SessionConfigurationService {
     this.questionSetRepository = AppDataSource.getRepository(QuestionSet);
     this.questionRepository = AppDataSource.getRepository(Question);
     this.sessionRepository = AppDataSource.getRepository(QuizSession);
+  }
+
+  /**
+   * Build ready-made session configurations from themes that follow the
+   * "<name> - Ronde <n>" naming convention. Every active question of each theme is selected.
+   */
+  async getPresets(): Promise<QuizPreset[]> {
+    const themes = await this.themeRepository.find({ where: { is_active: true } });
+
+    const groups = new Map<string, { roundNumber: number; theme: Theme }[]>();
+    for (const theme of themes) {
+      const match = PRESET_THEME_PATTERN.exec(theme.name);
+      if (!match) continue;
+      const name = match[1].trim();
+      const rounds = groups.get(name) ?? [];
+      rounds.push({ roundNumber: parseInt(match[2], 10), theme });
+      groups.set(name, rounds);
+    }
+    if (groups.size === 0) return [];
+
+    const themeIds = [...groups.values()].flat().map(r => r.theme.id);
+    const questionSets = await this.questionSetRepository.find({
+      where: themeIds.map(theme_id => ({ theme_id, is_active: true })),
+      select: ['theme_id', 'type']
+    });
+    const counts = new Map<string, Map<string, number>>();
+    for (const qs of questionSets) {
+      const perType = counts.get(qs.theme_id) ?? new Map<string, number>();
+      perType.set(qs.type, (perType.get(qs.type) ?? 0) + 1);
+      counts.set(qs.theme_id, perType);
+    }
+
+    const presets: QuizPreset[] = [];
+    for (const [name, rounds] of groups) {
+      const roundConfigurations = rounds
+        .sort((a, b) => a.roundNumber - b.roundNumber)
+        .map(round => ({
+          roundNumber: 0,
+          themeId: round.theme.id,
+          themeName: round.theme.name,
+          questionTypes: [...(counts.get(round.theme.id) ?? new Map<string, number>())].map(([type, count]) => ({
+            type,
+            enabled: true,
+            questionCount: count
+          }))
+        }))
+        .filter(round => round.questionTypes.length > 0)
+        .map((round, index) => ({ ...round, roundNumber: index + 1 }));
+
+      if (roundConfigurations.length > 0) {
+        presets.push({ name, totalRounds: roundConfigurations.length, roundConfigurations });
+      }
+    }
+
+    return presets.sort((a, b) => b.name.localeCompare(a.name));
   }
 
   async createSessionConfiguration(config: SessionConfigRequest): Promise<SessionConfiguration> {

@@ -16,6 +16,18 @@
               </mat-error>
             }
           </mat-form-field>
+          @if (presets.length > 0) {
+            <mat-form-field appearance="outline" class="full-width">
+              <mat-label>Quiz preset (optional)</mat-label>
+              <mat-select formControlName="preset">
+                <mat-option value="">Configure manually</mat-option>
+                @for (preset of presets; track preset.name) {
+                  <mat-option [value]="preset.name">{{ preset.name }} ({{ preset.totalRounds }} rounds)</mat-option>
+                }
+              </mat-select>
+              <mat-hint>A preset configures all rounds at once and skips the configuration step</mat-hint>
+            </mat-form-field>
+          }
           <button
             mat-raised-button
             color="primary"
@@ -131,6 +143,12 @@
                 <mat-icon>settings</mat-icon>
                 Configure Session
               </button>
+              @for (preset of presets; track preset.name) {
+                <button mat-raised-button color="accent" [disabled]="isLoading" (click)="applyPreset(preset)">
+                  <mat-icon>playlist_add_check</mat-icon>
+                  Load preset: {{ preset.name }}
+                </button>
+              }
             }
             @if (sessionConfiguration && questions.length === 0) {
               <button mat-raised-button color="accent" (click)="generateQuestionsForCurrentRound()">

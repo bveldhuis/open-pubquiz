@@ -19,6 +19,9 @@ FROM node:26-alpine AS production
 
 WORKDIR /app
 
+# Pick up Alpine security fixes released after the base image was built
+RUN apk upgrade --no-cache
+
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs
 RUN adduser -S nodejs -u 1001

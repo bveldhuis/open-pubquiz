@@ -7,6 +7,7 @@ import { Theme } from '../models/theme.model';
 import { SessionConfiguration } from '../models/session-configuration.model';
 import { Question } from '../models/question.model';
 import { CreateQuestionRequest } from '../models/create-question-request.model';
+import { QuizPreset } from '../models/quiz-preset.model';
 
 
 @Injectable({
@@ -108,6 +109,10 @@ export class QuizManagementService {
     }[];
   }): Observable<{ configuration: SessionConfiguration }> {
     return this.http.post<{ configuration: SessionConfiguration }>(`${this.apiUrl}/session-config/configure`, config);
+  }
+
+  getPresets(): Observable<{ presets: QuizPreset[] }> {
+    return this.http.get<{ presets: QuizPreset[] }>(`${this.apiUrl}/session-config/presets`);
   }
 
   getSessionConfiguration(sessionCode: string): Observable<{ configuration: SessionConfiguration }> {

@@ -10,6 +10,7 @@ import { MatInputModule } from '@angular/material/input';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatExpansionModule } from '@angular/material/expansion';
+import { MatSelectModule } from '@angular/material/select';
 import { TitleCasePipe } from '@angular/common';
 import { LeaderboardComponent } from '../leaderboard/leaderboard.component';
 import { QuestionDisplayComponent } from '../question/display/question-display/question-display.component';
@@ -21,6 +22,7 @@ import { QuizManagementService } from '../../services/quiz-management.service';
 import { PWAService } from '../../services/pwa.service';
 import { QuizSession } from '../../models/quiz-session.model';
 import { SessionConfiguration } from '../../models/session-configuration.model';
+import { QuizPreset } from '../../models/quiz-preset.model';
 import { Question } from '../../models/question.model';
 import { SocketService } from '../../services/socket.service';
 import { 
@@ -34,8 +36,22 @@ import {
   errorShake
 } from '../../utils/animations';
 
-import { Subscription, interval, Subject } from 'rxjs';
+import { Subscription, interval, Subject, firstValueFrom } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
+
+const PRESENTER_SESSION_KEY = 'presenterSession';
+const PRESENTER_STATE_KEY = 'presenterState';
+const AUTO_END_DELAY_MS = 1500;
+
+// UI state that only lives in the presenter; everything else is restored from the server
+interface PresenterUiState {
+  sessionCode: string;
+  questionIndex: number;
+  questionId?: string;
+  questionEndsAt?: number | null;
+  showReview: boolean;
+  showLeaderboard: boolean;
+}
 
 // Internal interfaces for component use
 interface TeamInfo {
@@ -70,6 +86,7 @@ interface AnswerInfo {
     MatProgressSpinnerModule,
     MatTooltipModule,
     MatExpansionModule,
+    MatSelectModule,
     TitleCasePipe,
     LeaderboardComponent,
     QuestionDisplayComponent,
@@ -104,6 +121,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
   sessionForm!: FormGroup;
   currentSession?: QuizSession & { code?: string; };
   sessionConfiguration?: SessionConfiguration;
+  presets: QuizPreset[] = [];
   
   // Quiz state
   questions: Question[] = [];
@@ -144,6 +162,8 @@ export class PresenterComponent implements OnInit, OnDestroy {
   
   private timerSubscription?: Subscription;
   private subscriptions: Subscription[] = [];
+  private questionEndsAt: number | null = null;
+  private autoEndTimeout?: ReturnType<typeof setTimeout>;
 
   constructor() {
     this.detectDeviceCapabilities();
@@ -156,6 +176,43 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.setupSocketListeners();
     this.setupPWANotifications();
     this.loadExistingSession();
+    this.loadPresets();
+  }
+
+  private loadPresets(): void {
+    this.quizManagementService.getPresets()
+      .pipe(takeUntil(this.destroy$))
+      .subscribe({
+        next: response => this.presets = response?.presets || [],
+        error: error => console.error('Failed to load presets:', error)
+      });
+  }
+
+  /**
+   * Configure the whole session from a preset in one go and generate the first round,
+   * skipping the manual configuration form.
+   */
+  async applyPreset(preset: QuizPreset): Promise<void> {
+    if (!this.currentSession?.code) return;
+
+    this.isLoading = true;
+    try {
+      const response = await firstValueFrom(this.quizManagementService.configureSession({
+        sessionCode: this.currentSession.code,
+        totalRounds: preset.totalRounds,
+        roundConfigurations: preset.roundConfigurations.map(round => ({
+          roundNumber: round.roundNumber,
+          themeId: round.themeId,
+          questionTypes: round.questionTypes
+        }))
+      }));
+      this.onSessionConfigured(response.configuration);
+      this.generateQuestionsForCurrentRound();
+    } catch (error) {
+      this.isLoading = false;
+      console.error('Failed to apply preset:', error);
+      this.showErrorFeedback(`Failed to load preset "${preset.name}"`);
+    }
   }
 
   ngOnDestroy(): void {
@@ -163,6 +220,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.destroy$.complete();
     this.subscriptions.forEach(sub => sub.unsubscribe());
     this.stopTimer();
+    this.cancelAutoEnd();
   }
 
   private detectDeviceCapabilities(): void {
@@ -199,7 +257,8 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.sessionForm = this.fb.group({
       sessionName: ['', [Validators.required, Validators.minLength(3)]],
       maxTeams: [10, [Validators.required, Validators.min(2), Validators.max(50)]],
-      timePerQuestion: [30, [Validators.required, Validators.min(10), Validators.max(300)]]
+      timePerQuestion: [30, [Validators.required, Validators.min(10), Validators.max(300)]],
+      preset: ['']
     });
   }
 
@@ -321,9 +380,10 @@ export class PresenterComponent implements OnInit, OnDestroy {
     }
     
     this.showInfoMessage(`Answer received from team ${answerData.teamName}`);
-    
+
     // Update UI state
     this.updateTeamStats();
+    this.checkAllTeamsAnswered();
     
     // Haptic feedback for mobile
     if (this.isTouchDevice && 'vibrate' in navigator) {
@@ -346,23 +406,205 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.showErrorFeedback(error.message || 'An error occurred');
   }
 
-  private loadExistingSession(): void {
-    // Check if there's an existing session
-    const existingSession = localStorage.getItem('presenterSession');
-    if (existingSession) {
-      try {
-        this.currentSession = JSON.parse(existingSession);
-        this.currentView = 'active';
-        
-        // Join the presenter room for existing session
-        if (this.currentSession?.code) {
-          this.socketService.joinRoom(this.currentSession.code);
-          console.log('Presenter joined room for existing session:', this.currentSession.code);
-        }
-      } catch (error) {
-        console.error('Failed to load existing session:', error);
-      }
+  /**
+   * End the active question automatically once every team in the session has answered it.
+   */
+  private checkAllTeamsAnswered(): void {
+    if (!this.isQuestionActive || !this.currentQuestion || this.teams.length === 0 || this.autoEndTimeout) {
+      return;
     }
+
+    const questionId = this.currentQuestion.id;
+    const answeredTeamIds = new Set(
+      this.currentAnswers.filter(a => a.question_id === questionId).map(a => a.team_id)
+    );
+    if (!this.teams.every(team => answeredTeamIds.has(team.id))) {
+      return;
+    }
+
+    this.showInfoMessage('All teams have answered, ending question');
+    this.autoEndTimeout = setTimeout(() => {
+      this.autoEndTimeout = undefined;
+      if (this.isQuestionActive && this.currentQuestion?.id === questionId) {
+        this.endQuestion();
+      }
+    }, AUTO_END_DELAY_MS);
+  }
+
+  private cancelAutoEnd(): void {
+    if (this.autoEndTimeout) {
+      clearTimeout(this.autoEndTimeout);
+      this.autoEndTimeout = undefined;
+    }
+  }
+
+  private persistState(): void {
+    if (!this.currentSession?.code) return;
+    const state: PresenterUiState = {
+      sessionCode: this.currentSession.code,
+      questionIndex: this.currentQuestionIndex,
+      questionId: this.currentQuestion?.id,
+      questionEndsAt: this.isQuestionActive ? this.questionEndsAt : null,
+      showReview: this.showReview,
+      showLeaderboard: this.showLeaderboard
+    };
+    localStorage.setItem(PRESENTER_STATE_KEY, JSON.stringify(state));
+  }
+
+  private readUiState(sessionCode: string): PresenterUiState | null {
+    try {
+      const state = JSON.parse(localStorage.getItem(PRESENTER_STATE_KEY) || 'null') as PresenterUiState | null;
+      return state?.sessionCode === sessionCode ? state : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private clearStoredSession(): void {
+    localStorage.removeItem(PRESENTER_SESSION_KEY);
+    localStorage.removeItem(PRESENTER_STATE_KEY);
+  }
+
+  private async loadExistingSession(): Promise<void> {
+    const existingSession = localStorage.getItem(PRESENTER_SESSION_KEY);
+    if (!existingSession) return;
+
+    let code: string | undefined;
+    try {
+      this.currentSession = JSON.parse(existingSession);
+      code = this.currentSession?.code;
+    } catch (error) {
+      console.error('Failed to load existing session:', error);
+    }
+    if (!code) {
+      this.currentSession = undefined;
+      this.clearStoredSession();
+      return;
+    }
+
+    this.currentView = 'active';
+    this.socketService.joinRoom(code);
+    console.log('Presenter joined room for existing session:', code);
+
+    try {
+      this.isLoading = true;
+      await this.restoreFromServer(code);
+    } catch (error) {
+      console.error('Failed to restore presenter state:', error);
+      this.showErrorFeedback('Could not fully restore the session state');
+    } finally {
+      this.isLoading = false;
+    }
+  }
+
+  /**
+   * Rebuild the presenter state after a page reload. The server knows the session, round,
+   * configuration, questions, active question and answers; only the review position and
+   * timer deadline come from localStorage.
+   */
+  private async restoreFromServer(code: string): Promise<void> {
+    const ui = this.readUiState(code);
+
+    const sessionResponse = await firstValueFrom(this.quizService.getSession(code)).catch(error => {
+      if (error?.status === 404) return null;
+      throw error;
+    });
+    const session = sessionResponse?.session as (QuizSession & { teams?: TeamInfo[] }) | undefined;
+    if (!session || session.status === 'finished') {
+      this.clearStoredSession();
+      this.currentSession = undefined;
+      this.currentView = 'setup';
+      this.showInfoMessage('The previous session has ended');
+      return;
+    }
+
+    const { teams: sessionTeams, ...sessionWithoutTeams } = session;
+    this.currentSession = { ...sessionWithoutTeams, code };
+    localStorage.setItem(PRESENTER_SESSION_KEY, JSON.stringify(this.currentSession));
+    if (this.teams.length === 0 && sessionTeams) {
+      this.teams = sessionTeams.map(t => ({
+        id: t.id,
+        name: t.name,
+        total_points: t.total_points || 0,
+        answers_submitted: 0,
+        correct_answers: 0
+      }));
+    }
+
+    const configResponse = await firstValueFrom(this.quizManagementService.getSessionConfiguration(code)).catch(error => {
+      if (error?.status === 404) return null;
+      throw error;
+    });
+    if (!configResponse?.configuration) return;
+    this.sessionConfiguration = configResponse.configuration;
+
+    const questionsResponse = await firstValueFrom(
+      this.quizManagementService.getQuestionsForSession(code, session.current_round)
+    );
+    this.questions = questionsResponse?.questions || [];
+    this.totalQuestionsInSession = this.questions.length;
+    if (this.questions.length === 0) return;
+
+    const activeId = session.current_question_id;
+    const activeIndex = activeId ? this.questions.findIndex(q => q.id === activeId) : -1;
+    const savedIndex = Math.min(Math.max(ui?.questionIndex ?? 0, 0), this.questions.length - 1);
+    this.currentQuestionIndex = activeIndex >= 0 ? activeIndex : savedIndex;
+    this.currentQuestion = this.questions[this.currentQuestionIndex];
+
+    if (activeIndex >= 0) {
+      await this.resumeActiveQuestion(ui);
+      return;
+    }
+
+    if (ui?.showLeaderboard) {
+      await this.showLeaderboardView();
+    } else if (ui?.showReview) {
+      this.showReview = true;
+      await this.loadAnswersForCurrentQuestion();
+    } else {
+      this.currentQuestionHasAnswers = await this.checkQuestionHasAnswers(this.currentQuestion.id);
+    }
+    this.persistState();
+    this.showInfoMessage(`Session restored (round ${session.current_round}, question ${this.currentQuestionNumber})`);
+  }
+
+  private async resumeActiveQuestion(ui: PresenterUiState | null): Promise<void> {
+    const question = this.currentQuestion!;
+    await this.loadAnswersForCurrentQuestion();
+    this.isQuestionActive = true;
+
+    if (question.time_limit) {
+      const endsAt = ui?.questionId === question.id && ui.questionEndsAt
+        ? ui.questionEndsAt
+        : Date.now() + question.time_limit * 1000;
+      this.questionEndsAt = endsAt;
+      this.timeRemaining = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      if (this.timeRemaining <= 0) {
+        await this.endQuestion();
+        return;
+      }
+      this.startTimer();
+    } else {
+      this.questionEndsAt = null;
+      this.timeRemaining = 0;
+    }
+
+    this.socketService.emit('timer_update', {
+      sessionCode: this.currentSession!.code,
+      timeRemaining: this.timeRemaining
+    });
+    this.persistState();
+    this.showInfoMessage(`Session restored, question ${this.currentQuestionNumber} is still running`);
+    this.checkAllTeamsAnswered();
+  }
+
+  private async loadAnswersForCurrentQuestion(): Promise<void> {
+    if (!this.currentQuestion) return;
+    const response = await firstValueFrom(this.quizManagementService.getAnswersForQuestion(this.currentQuestion.id));
+    this.currentAnswers = (response?.answers || []) as AnswerInfo[];
+    this.submissionsReceived = this.currentAnswers.length;
+    this.currentQuestionHasAnswers = this.currentAnswers.length > 0;
+    this.updateTeamStats();
   }
 
   // Enhanced user interactions with animations
@@ -388,14 +630,20 @@ export class PresenterComponent implements OnInit, OnDestroy {
       
       if (response && response.session) {
         this.currentSession = { ...response.session, code: response.session.code };
-        localStorage.setItem('presenterSession', JSON.stringify(response.session));
+        localStorage.setItem(PRESENTER_SESSION_KEY, JSON.stringify(response.session));
+        localStorage.removeItem(PRESENTER_STATE_KEY);
         
         // Join the presenter room for this session
         this.socketService.joinRoom(this.currentSession.code);
         console.log('Presenter joined room for session:', this.currentSession.code);
         
-        this.transitionToView('session-config');
-        this.showSuccessFeedback('Session created successfully!');
+        const preset = this.presets.find(p => p.name === formValue.preset);
+        if (preset) {
+          await this.applyPreset(preset);
+        } else {
+          this.transitionToView('session-config');
+          this.showSuccessFeedback('Session created successfully!');
+        }
         
         // PWA notification
         await this.pwaService.showNotification('Session Created', {
@@ -460,9 +708,11 @@ export class PresenterComponent implements OnInit, OnDestroy {
       // Handle NULL time limit - no timer for unlimited questions
       if (this.currentQuestion.time_limit === null || this.currentQuestion.time_limit === undefined) {
         this.timeRemaining = 0; // No timer
+        this.questionEndsAt = null;
         console.log('Starting question without time limit');
       } else {
         this.timeRemaining = this.currentQuestion.time_limit;
+        this.questionEndsAt = Date.now() + this.currentQuestion.time_limit * 1000;
         this.startTimer();
         console.log(`Starting question with ${this.timeRemaining} second timer`);
       }
@@ -488,6 +738,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
         questionId: this.currentQuestion?.id
       });
       
+      this.persistState();
       this.showSuccessFeedback('Question started!');
       
       // PWA notification for question start
@@ -503,10 +754,14 @@ export class PresenterComponent implements OnInit, OnDestroy {
   }
 
   async endQuestion(): Promise<void> {
+    // Timer, time-up event and auto-end can all fire; only the first one may advance
+    if (!this.isQuestionActive) return;
     this.buttonStates['end'] = 'pressed';
     
     try {
       this.isQuestionActive = false;
+      this.questionEndsAt = null;
+      this.cancelAutoEnd();
       this.stopTimer();
       
       // Send final timer update (0) to stop participant timers
@@ -537,6 +792,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
           this.currentQuestionHasAnswers = await this.checkQuestionHasAnswers(this.currentQuestion.id);
         }
         
+        this.persistState();
         this.showSuccessFeedback('Question ended. Next question ready.');
       }
       
@@ -558,6 +814,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
       }
       
       this.transitionToView('active');
+      this.persistState();
       this.showInfoMessage(`Question ${this.currentQuestionIndex + 1} ready`);
     } else {
       // This is the last question, start review instead of ending session
@@ -587,7 +844,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
       this.showLeaderboard = true;
       
       // Clear the current session from localStorage and component state AFTER showing leaderboard
-      localStorage.removeItem('presenterSession');
+      this.clearStoredSession();
       this.currentSession = undefined;
       
       this.showSuccessFeedback('Session ended successfully!');
@@ -844,6 +1101,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
             // Check if the first question has answers in the database
             this.currentQuestionHasAnswers = await this.checkQuestionHasAnswers(this.currentQuestion.id);
           }
+          this.persistState();
         },
         error: (error) => {
           this.isLoading = false;
@@ -914,6 +1172,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.showReview = true;
     this.showLeaderboard = false;
     this.isQuestionActive = false;
+    this.persistState();
     this.showSuccessFeedback('Round ended. Review answers.');
   }
 
@@ -950,6 +1209,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.showReview = true;
     this.showLeaderboard = false;
     this.isQuestionActive = false;
+    this.persistState();
   }
 
   async endRound(): Promise<void> {
@@ -964,6 +1224,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
       // Clear current answers and load answers for the specific question
       this.currentAnswers = [];
       this.submissionsReceived = 0;
+      this.persistState();
       
       if (this.currentQuestion) {
         // Check if this question has answers in the database
@@ -1035,6 +1296,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
       // Clear current answers and load answers for the specific question
       this.currentAnswers = [];
       this.submissionsReceived = 0;
+      this.persistState();
       
       if (this.currentQuestion) {
         // Check if this question has answers in the database
@@ -1080,6 +1342,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     
     this.showLeaderboard = true;
     this.showReview = false;
+    this.persistState();
   }
 
   isLastRound(): boolean {
@@ -1123,6 +1386,8 @@ export class PresenterComponent implements OnInit, OnDestroy {
           // Hide leaderboard and show active view
           this.showLeaderboard = false;
           this.currentView = 'active';
+          this.currentQuestionIndex = 0;
+          this.persistState();
           
           this.showSuccessFeedback(`Round ${this.currentSession?.current_round} started!`);
         },
@@ -1163,7 +1428,8 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.sessionForm.reset({
       sessionName: '',
       maxTeams: 10,
-      timePerQuestion: 30
+      timePerQuestion: 30,
+      preset: ''
     });
     
     // Navigate to setup view
