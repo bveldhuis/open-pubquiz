@@ -373,12 +373,31 @@ describe('PresenterComponent', () => {
   });
 
   describe('presets', () => {
+    it('uses the latest question counts from the server when applying a preset', fakeAsync(() => {
+      component.currentSession = { code: 'ABC123', current_round: 1 } as never;
+      const round = (count: number) => [{
+        roundNumber: 1, themeId: 'theme-1', themeName: 'R1',
+        questionTypes: [{ type: 'open_text', enabled: true, questionCount: count }]
+      }];
+      mockQuizManagementService.getPresets.and.returnValue(of({
+        presets: [{ name: 'Pubquiz 2026', totalRounds: 1, roundConfigurations: round(3) }]
+      }));
+      mockQuizManagementService.configureSession.and.returnValue(of({ configuration: { total_rounds: 1 } }) as never);
+      mockQuizManagementService.generateQuestionsForRound.and.returnValue(of({ questions: [] }));
+
+      component.applyPreset({ name: 'Pubquiz 2026', totalRounds: 1, roundConfigurations: round(4) });
+      tick();
+
+      const sent = mockQuizManagementService.configureSession.calls.mostRecent().args[0];
+      expect(sent.roundConfigurations[0].questionTypes[0].questionCount).toBe(3);
+    }));
+
     it('configures every round from the preset and generates the first round', fakeAsync(() => {
       component.currentSession = { code: 'ABC123', current_round: 1 } as never;
       mockQuizManagementService.configureSession.and.returnValue(of({ configuration: { total_rounds: 1 } }) as never);
       mockQuizManagementService.generateQuestionsForRound.and.returnValue(of({ questions: [] }));
 
-      component.applyPreset({
+      const preset = {
         name: 'Pubquiz 2026',
         totalRounds: 1,
         roundConfigurations: [{
@@ -387,7 +406,9 @@ describe('PresenterComponent', () => {
           themeName: 'Pubquiz 2026 - Ronde 1: Oud & Nieuw',
           questionTypes: [{ type: 'multiple_choice', enabled: true, questionCount: 4 }]
         }]
-      });
+      };
+      mockQuizManagementService.getPresets.and.returnValue(of({ presets: [preset] }));
+      component.applyPreset(preset);
       tick();
 
       expect(mockQuizManagementService.configureSession).toHaveBeenCalledWith({

@@ -197,6 +197,15 @@ export class PresenterComponent implements OnInit, OnDestroy {
 
     this.isLoading = true;
     try {
+      // Question counts can change after the page loaded (questions added or retyped), so fetch the preset again
+      const latest = await firstValueFrom(this.quizManagementService.getPresets());
+      this.presets = latest?.presets || this.presets;
+      const current = this.presets.find(p => p.name === preset.name);
+      if (!current) {
+        throw new Error(`Preset "${preset.name}" no longer exists`);
+      }
+      preset = current;
+
       const response = await firstValueFrom(this.quizManagementService.configureSession({
         sessionCode: this.currentSession.code,
         totalRounds: preset.totalRounds,
@@ -211,7 +220,8 @@ export class PresenterComponent implements OnInit, OnDestroy {
     } catch (error) {
       this.isLoading = false;
       console.error('Failed to apply preset:', error);
-      this.showErrorFeedback(`Failed to load preset "${preset.name}"`);
+      const reason = (error as { error?: { error?: string } })?.error?.error || (error as Error)?.message;
+      this.showErrorFeedback(`Failed to load preset "${preset.name}"${reason ? `: ${reason}` : ''}`);
     }
   }
 
