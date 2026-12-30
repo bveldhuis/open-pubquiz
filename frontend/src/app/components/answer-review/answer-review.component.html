@@ -35,6 +35,15 @@
                 <div class="team-info">
                   <mat-icon>group</mat-icon>
                   <span class="team-name">{{ answer.team?.name || 'Unknown Team' }}</span>
+                  @if (answer.away && answer.away.awayCount > 0) {
+                    <span
+                      class="away-warning"
+                      [class.serious]="answer.away.awayMs >= seriousAwayMs"
+                      [attr.title]="getAwayTooltip(answer)">
+                      <mat-icon aria-hidden="true">visibility_off</mat-icon>
+                      {{ getAwayLabel(answer) }}
+                    </span>
+                  }
                 </div>
                 <div class="answer-status">
                   <!-- Manual scoring display -->

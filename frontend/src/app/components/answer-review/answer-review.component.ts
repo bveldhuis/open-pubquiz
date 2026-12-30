@@ -46,6 +46,24 @@ export class AnswerReviewComponent {
 
   readonly hasUnscoredAnswers = false;
 
+  /** Away this long (or longer) is highlighted more strongly; shorter is often a notification. */
+  readonly seriousAwayMs = 10000;
+
+  getAwayLabel(answer: Answer): string {
+    const away = answer.away;
+    if (!away) return '';
+    const seconds = Math.max(1, Math.round(away.awayMs / 1000));
+    const times = away.awayCount > 1 ? ` (${away.awayCount}×)` : '';
+    return `Left the quiz ${seconds}s${times}`;
+  }
+
+  getAwayTooltip(answer: Answer): string {
+    if (!answer.away) return '';
+    return answer.away.wakeLockActive
+      ? 'The quiz page was hidden while this question was open and not yet answered (another app or tab, or the screen was switched off manually).'
+      : 'The quiz page was hidden while this question was open. This phone could not keep its screen on, so the screen may simply have turned off.';
+  }
+
   getQuestionTypeLabel(type: string): string {
     return QuestionUtils.getQuestionTypeLabel(type);
   }

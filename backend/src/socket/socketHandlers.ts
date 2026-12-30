@@ -1,6 +1,7 @@
 import { Server, Socket } from 'socket.io';
 import { EventType } from '../entities/SessionEvent';
 import { ServiceFactory } from '../services/ServiceFactory';
+import { recordAway } from '../services/awayTracker';
 
 interface JoinSessionData {
   sessionCode: string;
@@ -16,7 +17,7 @@ interface SubmitAnswerData {
 
 interface PresenterAction {
   sessionCode: string;
-  action: 'start_question' | 'end_question' | 'show_leaderboard' | 'show_review' | 'next_round' | 'end_session';
+  action: 'start_question' | 'end_question' | 'show_leaderboard' | 'show_review' | 'end_review' | 'next_round' | 'end_session';
   questionId?: string;
   leaderboard?: any[];
 }
@@ -32,6 +33,33 @@ export function setupSocketHandlers(io: Server) {
   const teamService = serviceFactory.createTeamService();
   const questionService = serviceFactory.createQuestionService(sessionService);
   const answerService = serviceFactory.createAnswerService(questionService, teamService);
+
+  // Question the presenter is currently reviewing, per session, so (re)connecting teams can be sent it
+  const activeReviews = new Map<string, string>();
+
+  /**
+   * Send each team in the session the reviewed question with its own answer and whether it was
+   * correct. Points are left out on purpose: teams only see right or wrong during the review.
+   */
+  const sendReview = async (sessionCode: string, questionId: string, onlyTeamId?: string) => {
+    const question = await questionService.getQuestionById(questionId);
+    if (!question) return;
+
+    const answers = await answerService.getAnswersForQuestion(questionId);
+    const answersByTeam = new Map(answers.map((a: any) => [a.team_id, a]));
+    const sockets = await io.in(sessionCode).fetchSockets();
+
+    for (const target of sockets) {
+      const teamId = target.data.teamId as string | undefined;
+      if (!teamId || (onlyTeamId && teamId !== onlyTeamId)) continue;
+      const answer = answersByTeam.get(teamId);
+      target.emit('review_question', {
+        question,
+        teamAnswer: answer ? answer.answer_text : null,
+        isCorrect: answer ? answer.is_correct : null
+      });
+    }
+  };
   
   // Set up heartbeat mechanism for iOS Safari compatibility
   io.engine.on('connection_error', (err) => {
@@ -151,6 +179,12 @@ export function setupSocketHandlers(io: Server) {
           }
         }
 
+        // Send the question under review to a team that (re)joins during the review
+        const reviewQuestionId = activeReviews.get(sessionCode);
+        if (!session.current_question_id && reviewQuestionId) {
+          await sendReview(sessionCode, reviewQuestionId, team.id);
+        }
+
         // Notify presenter about team joining (both new and existing teams)
         // Check if there are any sockets in the room (presenters)
         const roomSockets = await io.in(sessionCode).fetchSockets();
@@ -218,6 +252,30 @@ export function setupSocketHandlers(io: Server) {
       }
     });
 
+    // A team's quiz page was hidden while a question was open; shown to the presenter during the review
+    socket.on('away_report', async (data: { questionId?: string; awayMs?: number; awayCount?: number; wakeLockActive?: boolean }) => {
+      try {
+        const teamId = socket.data.teamId as string | undefined;
+        const sessionCode = socket.data.sessionCode as string | undefined;
+        if (!teamId || !sessionCode || typeof data?.questionId !== 'string') return;
+
+        const away = recordAway(data.questionId, teamId, {
+          awayMs: data.awayMs ?? 0,
+          awayCount: data.awayCount ?? 0,
+          wakeLockActive: data.wakeLockActive === true
+        });
+        // Only the presenter (the socket in the room without a team) needs this
+        const roomSockets = await io.in(sessionCode).fetchSockets();
+        for (const target of roomSockets) {
+          if (!target.data.teamId) {
+            target.emit('team_away', { teamId, questionId: data.questionId, away });
+          }
+        }
+      } catch (error) {
+        console.error('Error handling away report:', error);
+      }
+    });
+
     // Timer update from presenter
     socket.on('timer_update', (data: TimerUpdateData) => {
       try {
@@ -244,8 +302,8 @@ export function setupSocketHandlers(io: Server) {
         const session = await sessionService.getSessionByCodeOrThrow(sessionCode);
         console.log(`✅ Session found: ${session.id}`);
 
-        // Map action to EventType enum
-        const actionToEventType = (action: string): EventType => {
+        // Map action to EventType enum (null: not logged)
+        const actionToEventType = (action: string): EventType | null => {
           switch (action) {
             case 'start_question':
               return EventType.START_QUESTION;
@@ -259,18 +317,24 @@ export function setupSocketHandlers(io: Server) {
               return EventType.NEXT_ROUND;
             case 'end_session':
               return EventType.SESSION_ENDED;
+            case 'end_review':
+              return null;
             default:
               throw new Error(`Unknown action: ${action}`);
           }
         };
 
         // Log event
-        await sessionService.logEvent(session.id, actionToEventType(action), { questionId });
-        console.log(`✅ Event logged: ${action}`);
+        const eventType = actionToEventType(action);
+        if (eventType) {
+          await sessionService.logEvent(session.id, eventType, { questionId });
+          console.log(`✅ Event logged: ${action}`);
+        }
 
         // Handle different actions
         switch (action) {
           case 'start_question':
+            activeReviews.delete(sessionCode);
             if (questionId) {
               console.log(`🎯 Starting question: ${questionId}`);
               
@@ -298,21 +362,18 @@ export function setupSocketHandlers(io: Server) {
 
           case 'show_review':
             if (questionId) {
-              const answers = await answerService.getAnswersForQuestion(questionId);
-              
-              io.to(sessionCode).emit('review_answers', {
-                questionId,
-                answers: answers.map((a: any) => ({
-                  teamName: a.team.name,
-                  answer: a.answer_text,
-                  isCorrect: a.is_correct,
-                  pointsAwarded: a.points_awarded
-                }))
-              });
+              activeReviews.set(sessionCode, questionId);
+              await sendReview(sessionCode, questionId);
             }
             break;
 
+          case 'end_review':
+            activeReviews.delete(sessionCode);
+            io.to(sessionCode).emit('review_ended');
+            break;
+
           case 'next_round':
+            activeReviews.delete(sessionCode);
             const newRound = await sessionService.startNextRound(sessionCode);
             
             io.to(sessionCode).emit('round_started', {
@@ -327,6 +388,7 @@ export function setupSocketHandlers(io: Server) {
             const finalLeaderboard = await teamService.getLeaderboard(sessionCode);
             
             // End the session
+            activeReviews.delete(sessionCode);
             await sessionService.endSession(sessionCode);
             
             // Emit session ended event to all participants with accurate leaderboard

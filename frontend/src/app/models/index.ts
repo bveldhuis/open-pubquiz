@@ -5,6 +5,7 @@ export * from './question-result.model';
 export * from './quiz-session.model';
 export * from './quiz-state.model';
 export * from './sample-question.model';
+export * from './quiz-preset.model';
 
 // Team and User interfaces
 export * from './team.model';
@@ -13,6 +14,7 @@ export * from './user-session.model';
 
 // Answer related interfaces
 export * from './answer.model';
+export * from './away-report.model';
 export * from './sequence-answer.model';
 export * from './review-answer.model';
 

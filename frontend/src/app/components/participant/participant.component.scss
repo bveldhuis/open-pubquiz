@@ -692,3 +692,53 @@
     break-inside: avoid;
   }
 }
+
+/* Cheat detection notice after returning to the quiz */
+.away-notice-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(20, 24, 33, 0.55);
+}
+
+.away-notice {
+  max-width: 420px;
+  width: 100%;
+  padding: 28px 24px 24px;
+  text-align: center;
+  background: white;
+  border-radius: 16px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.25);
+
+  h2 {
+    margin: 8px 0 12px;
+    font-size: 1.35rem;
+    color: #b3261e;
+  }
+
+  p {
+    margin: 0 0 12px;
+    line-height: 1.5;
+    color: #333;
+  }
+
+  .away-notice-rule {
+    font-weight: 600;
+    margin-bottom: 20px;
+  }
+
+  button {
+    width: 100%;
+  }
+}
+
+.away-notice-icon {
+  font-size: 40px;
+  width: 40px;
+  height: 40px;
+  color: #b3261e;
+}

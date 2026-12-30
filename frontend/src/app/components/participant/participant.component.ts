@@ -7,6 +7,8 @@ import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { QuestionAnswerComponent } from '../question/answer/question-answer.component';
+import { ParticipantReviewComponent } from './participant-review/participant-review.component';
+import { ReviewQuestionEvent } from '../../models/review-question-event.model';
 import { AuthService } from '../../services/auth.service';
 import { SocketService } from '../../services/socket.service';
 import { QuizManagementService } from '../../services/quiz-management.service';
@@ -34,7 +36,8 @@ import { takeUntil } from 'rxjs/operators';
     MatCardModule,
     MatButtonModule,
     MatTooltipModule,
-    QuestionAnswerComponent
+    QuestionAnswerComponent,
+    ParticipantReviewComponent
   ],
   templateUrl: './participant.component.html',
   styleUrl: './participant.component.scss',
@@ -67,6 +70,17 @@ export class ParticipantComponent implements OnInit, OnDestroy {
   isQuestionActive = false;
   timeRemaining = 0;
   answerSubmitted = false;
+  review?: ReviewQuestionEvent;
+
+  // Leaving the quiz page during an open question (reported to the presenter, never scored)
+  private awayStartedAt: number | null = null;
+  private questionEndedAt: number | null = null;
+  private awayMs = 0;
+  private awayCount = 0;
+  private wakeLock: WakeLockSentinel | null = null;
+  private wakeLockActiveWhenHidden = false;
+  /** Seconds away, shown to the team when it comes back to the quiz during an open question. */
+  awayNotice: number | null = null;
   
   // Session ended state
   sessionEnded = false;
@@ -100,6 +114,76 @@ export class ParticipantComponent implements OnInit, OnDestroy {
     this.destroy$.next();
     this.destroy$.complete();
     this.subscriptions.forEach(sub => sub.unsubscribe());
+    this.releaseWakeLock();
+  }
+
+  /** Track leaving the page only while a question is open and this team has not answered yet. */
+  private get isTrackingAway(): boolean {
+    return this.isQuestionActive && !this.answerSubmitted && !!this.currentQuestion;
+  }
+
+  @HostListener('document:visibilitychange')
+  onVisibilityChange(): void {
+    if (document.hidden) {
+      if (this.isTrackingAway && this.awayStartedAt === null) {
+        this.awayStartedAt = Date.now();
+        this.wakeLockActiveWhenHidden = this.wakeLock !== null && !this.wakeLock.released;
+      }
+      return;
+    }
+
+    if (this.awayStartedAt !== null) {
+      // Only count the time the question was still open
+      const awayUntil = this.questionEndedAt !== null ? Math.min(Date.now(), this.questionEndedAt) : Date.now();
+      this.awayMs += Math.max(0, awayUntil - this.awayStartedAt);
+      this.awayCount++;
+      this.awayStartedAt = null;
+      this.reportAway();
+      this.awayNotice = Math.max(1, Math.round(this.awayMs / 1000));
+    }
+    // The browser drops the wake lock when the page is hidden; take it again
+    if (this.isQuestionActive) {
+      this.acquireWakeLock();
+    }
+  }
+
+  dismissAwayNotice(): void {
+    this.awayNotice = null;
+  }
+
+  private reportAway(): void {
+    if (!this.currentQuestion) return;
+    this.socketService.emit('away_report', {
+      questionId: this.currentQuestion.id,
+      awayMs: this.awayMs,
+      awayCount: this.awayCount,
+      wakeLockActive: this.wakeLockActiveWhenHidden
+    });
+  }
+
+  private resetAwayTracking(): void {
+    this.awayStartedAt = null;
+    this.questionEndedAt = null;
+    this.awayMs = 0;
+    this.awayCount = 0;
+    this.wakeLockActiveWhenHidden = false;
+  }
+
+  /** Keep the screen on during a question, so a screen that switches off is not mistaken for leaving. */
+  private async acquireWakeLock(): Promise<void> {
+    if (!('wakeLock' in navigator) || document.hidden) return;
+    if (this.wakeLock && !this.wakeLock.released) return;
+    try {
+      this.wakeLock = await navigator.wakeLock.request('screen');
+    } catch (error) {
+      console.warn('Screen wake lock not available:', error);
+      this.wakeLock = null;
+    }
+  }
+
+  private releaseWakeLock(): void {
+    this.wakeLock?.release().catch(() => undefined);
+    this.wakeLock = null;
   }
 
   private detectDeviceCapabilities(): void {
@@ -158,6 +242,19 @@ export class ParticipantComponent implements OnInit, OnDestroy {
         this.handleNewQuestion(eventData.question);
       });
 
+    // Review: own answer for the question the presenter is reviewing (updates when a score is overruled)
+    this.socketService.on('review_question')
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((data: unknown) => {
+        this.review = data as ReviewQuestionEvent;
+      });
+
+    this.socketService.on('review_ended')
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(() => {
+        this.review = undefined;
+      });
+
     this.socketService.on('question_ended')
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => {
@@ -201,6 +298,9 @@ export class ParticipantComponent implements OnInit, OnDestroy {
     console.log('Participant handling new question:', question);
     this.currentQuestion = question;
     this.isQuestionActive = true;
+    this.review = undefined;
+    this.resetAwayTracking();
+    this.acquireWakeLock();
     this.answerSubmitted = false;
     
     // Handle questions without time limit
@@ -228,6 +328,8 @@ export class ParticipantComponent implements OnInit, OnDestroy {
 
   private handleQuestionEnded(): void {
     this.isQuestionActive = false;
+    this.questionEndedAt = Date.now();
+    this.releaseWakeLock();
     this.timeRemaining = 0; // Ensure timer shows 0 when question ends
     this.timerState = 'normal';
     // Warning message removed - question end is visible in the view
@@ -238,6 +340,8 @@ export class ParticipantComponent implements OnInit, OnDestroy {
     console.log('Current team name:', this.teamName);
     
     this.sessionEnded = true;
+    this.review = undefined;
+    this.releaseWakeLock();
     this.finalLeaderboard = leaderboard;
     
     console.log('Session ended set to:', this.sessionEnded);

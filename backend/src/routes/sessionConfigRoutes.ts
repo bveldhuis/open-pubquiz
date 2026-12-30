@@ -79,6 +79,29 @@ router.get('/themes/:themeId/question-counts', async (req, res) => {
 
 /**
  * @swagger
+ * /session-config/presets:
+ *   get:
+ *     summary: Get ready-made session configurations
+ *     description: Themes named "<name> - Ronde <n>" are grouped into one preset with all of their questions selected.
+ *     tags: [Session Configuration]
+ *     responses:
+ *       200:
+ *         description: Presets retrieved successfully
+ *       500:
+ *         $ref: '#/components/responses/InternalServerError'
+ */
+router.get('/presets', async (_req, res) => {
+  try {
+    const presets = await sessionConfigService.getPresets();
+    return res.json({ presets });
+  } catch (error) {
+    console.error('Error fetching presets:', error);
+    return res.status(500).json({ error: 'Failed to fetch presets' });
+  }
+});
+
+/**
+ * @swagger
  * /session-config/configure:
  *   post:
  *     summary: Configure a quiz session with themes and question types
