@@ -438,6 +438,24 @@ export class PresenterComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** Show the question under review on the participants' screens (their own answer, right or wrong). */
+  private broadcastReview(): void {
+    if (!this.showReview || !this.currentQuestion || !this.currentSession?.code) return;
+    this.socketService.presenterAction({
+      sessionCode: this.currentSession.code,
+      action: 'show_review',
+      questionId: this.currentQuestion.id
+    });
+  }
+
+  private endReviewBroadcast(): void {
+    if (!this.currentSession?.code) return;
+    this.socketService.presenterAction({
+      sessionCode: this.currentSession.code,
+      action: 'end_review'
+    });
+  }
+
   private persistState(): void {
     if (!this.currentSession?.code) return;
     const state: PresenterUiState = {
@@ -561,6 +579,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     } else if (ui?.showReview) {
       this.showReview = true;
       await this.loadAnswersForCurrentQuestion();
+      this.broadcastReview();
     } else {
       this.currentQuestionHasAnswers = await this.checkQuestionHasAnswers(this.currentQuestion.id);
     }
@@ -1173,6 +1192,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.showLeaderboard = false;
     this.isQuestionActive = false;
     this.persistState();
+    this.broadcastReview();
     this.showSuccessFeedback('Round ended. Review answers.');
   }
 
@@ -1210,6 +1230,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.showLeaderboard = false;
     this.isQuestionActive = false;
     this.persistState();
+    this.broadcastReview();
   }
 
   async endRound(): Promise<void> {
@@ -1225,6 +1246,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
       this.currentAnswers = [];
       this.submissionsReceived = 0;
       this.persistState();
+      this.broadcastReview();
       
       if (this.currentQuestion) {
         // Check if this question has answers in the database
@@ -1272,6 +1294,8 @@ export class PresenterComponent implements OnInit, OnDestroy {
             
             // Update team stats
             this.updateTeamStats();
+            // Let the team see the overruled result straight away
+            this.broadcastReview();
             
             this.showSuccessFeedback('Answer scored successfully!');
           } else {
@@ -1297,6 +1321,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
       this.currentAnswers = [];
       this.submissionsReceived = 0;
       this.persistState();
+      this.broadcastReview();
       
       if (this.currentQuestion) {
         // Check if this question has answers in the database
@@ -1343,6 +1368,7 @@ export class PresenterComponent implements OnInit, OnDestroy {
     this.showLeaderboard = true;
     this.showReview = false;
     this.persistState();
+    this.endReviewBroadcast();
   }
 
   isLastRound(): boolean {

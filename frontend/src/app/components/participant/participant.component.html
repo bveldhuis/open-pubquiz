@@ -32,8 +32,13 @@
       </p>
     </header>
 
+    <!-- Review of the question the presenter is going through -->
+    @if (review && !isQuestionActive && !sessionEnded) {
+      <app-participant-review [review]="review" @fadeInUp></app-participant-review>
+    }
+
     <!-- Waiting State -->
-    @if (!isQuestionActive && !sessionEnded) {
+    @if (!review && !isQuestionActive && !sessionEnded) {
       <section 
         class="status-card touch-friendly"
         [@cardHover]="cardStates['main']"

@@ -7,6 +7,8 @@ import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { QuestionAnswerComponent } from '../question/answer/question-answer.component';
+import { ParticipantReviewComponent } from './participant-review/participant-review.component';
+import { ReviewQuestionEvent } from '../../models/review-question-event.model';
 import { AuthService } from '../../services/auth.service';
 import { SocketService } from '../../services/socket.service';
 import { QuizManagementService } from '../../services/quiz-management.service';
@@ -34,7 +36,8 @@ import { takeUntil } from 'rxjs/operators';
     MatCardModule,
     MatButtonModule,
     MatTooltipModule,
-    QuestionAnswerComponent
+    QuestionAnswerComponent,
+    ParticipantReviewComponent
   ],
   templateUrl: './participant.component.html',
   styleUrl: './participant.component.scss',
@@ -67,6 +70,7 @@ export class ParticipantComponent implements OnInit, OnDestroy {
   isQuestionActive = false;
   timeRemaining = 0;
   answerSubmitted = false;
+  review?: ReviewQuestionEvent;
   
   // Session ended state
   sessionEnded = false;
@@ -158,6 +162,19 @@ export class ParticipantComponent implements OnInit, OnDestroy {
         this.handleNewQuestion(eventData.question);
       });
 
+    // Review: own answer for the question the presenter is reviewing (updates when a score is overruled)
+    this.socketService.on('review_question')
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((data: unknown) => {
+        this.review = data as ReviewQuestionEvent;
+      });
+
+    this.socketService.on('review_ended')
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(() => {
+        this.review = undefined;
+      });
+
     this.socketService.on('question_ended')
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => {
@@ -201,6 +218,7 @@ export class ParticipantComponent implements OnInit, OnDestroy {
     console.log('Participant handling new question:', question);
     this.currentQuestion = question;
     this.isQuestionActive = true;
+    this.review = undefined;
     this.answerSubmitted = false;
     
     // Handle questions without time limit
@@ -238,6 +256,7 @@ export class ParticipantComponent implements OnInit, OnDestroy {
     console.log('Current team name:', this.teamName);
     
     this.sessionEnded = true;
+    this.review = undefined;
     this.finalLeaderboard = leaderboard;
     
     console.log('Session ended set to:', this.sessionEnded);

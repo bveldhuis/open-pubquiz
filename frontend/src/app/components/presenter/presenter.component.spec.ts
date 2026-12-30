@@ -403,4 +403,46 @@ describe('PresenterComponent', () => {
       expect(mockQuizManagementService.generateQuestionsForRound).toHaveBeenCalledWith('ABC123', 1);
     }));
   });
+
+  describe('review on participant screens', () => {
+    beforeEach(() => {
+      component.currentSession = { code: 'ABC123' } as never;
+      component.questions = [{ id: 'q1' } as never, { id: 'q2' } as never];
+      component.currentQuestion = component.questions[0];
+      component.currentQuestionIndex = 0;
+      component.showReview = true;
+      component.currentAnswers = [{ id: 'a1', question_id: 'q1', team_id: 't1', answer_text: 'x', points_awarded: 0, submitted_at: '' }];
+    });
+
+    function reviewActions(): unknown[] {
+      return mockSocketService.presenterAction.calls.allArgs()
+        .map(([action]) => action)
+        .filter(action => action.action === 'show_review' || action.action === 'end_review');
+    }
+
+    it('shows the next reviewed question to participants', fakeAsync(() => {
+      component.nextReviewQuestion();
+      tick();
+      expect(reviewActions()).toEqual([{ sessionCode: 'ABC123', action: 'show_review', questionId: 'q2' }]);
+    }));
+
+    it('re-sends the review after a score is overruled', () => {
+      (mockQuizManagementService as unknown as { scoreAnswer: jasmine.Spy }).scoreAnswer =
+        jasmine.createSpy('scoreAnswer').and.returnValue(of({ success: true }));
+
+      component.scoreAnswer('a1', 3, true);
+
+      expect(reviewActions()).toEqual([{ sessionCode: 'ABC123', action: 'show_review', questionId: 'q1' }]);
+    });
+
+    it('ends the review on participant screens when the leaderboard is shown', fakeAsync(() => {
+      (mockQuizManagementService as unknown as { getLeaderboard: jasmine.Spy }).getLeaderboard =
+        jasmine.createSpy('getLeaderboard').and.returnValue(of({ teams: [] }));
+
+      component.showLeaderboardView();
+      tick();
+
+      expect(reviewActions()).toEqual([{ sessionCode: 'ABC123', action: 'end_review' }]);
+    }));
+  });
 });

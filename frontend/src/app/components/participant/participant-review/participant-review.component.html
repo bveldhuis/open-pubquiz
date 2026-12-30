@@ -1,0 +1,82 @@
+<section class="review-card" [attr.aria-live]="'polite'">
+  <div class="result" [class]="'result ' + result">
+    @switch (result) {
+      @case ('correct') {
+        <mat-icon aria-hidden="true">check_circle</mat-icon>
+        <span>Correct!</span>
+      }
+      @case ('incorrect') {
+        <mat-icon aria-hidden="true">cancel</mat-icon>
+        <span>Incorrect</span>
+      }
+      @case ('pending') {
+        <mat-icon aria-hidden="true">hourglass_top</mat-icon>
+        <span>Being reviewed…</span>
+      }
+      @case ('unanswered') {
+        <mat-icon aria-hidden="true">remove_circle_outline</mat-icon>
+        <span>No answer submitted</span>
+      }
+    }
+  </div>
+
+  <h2 class="question-text">{{ review.question.question_text }}</h2>
+
+  @if (review.question.type === 'image' && review.question.media_url) {
+    <img class="question-image" [src]="review.question.media_url" alt="Question image">
+  }
+
+  @if (hasOptions) {
+    <ul class="options" role="list">
+      @for (option of review.question.options; track option) {
+        <li
+          class="option"
+          [class.correct]="isCorrectOption(option)"
+          [class.chosen]="isChosenOption(option)"
+          [class.wrong]="isChosenOption(option) && !isCorrectOption(option)">
+          <span class="option-text">{{ option }}</span>
+          @if (isCorrectOption(option)) {
+            <mat-icon aria-label="Correct answer">check</mat-icon>
+          }
+          @if (isChosenOption(option)) {
+            <span class="tag">Your answer</span>
+          }
+        </li>
+      }
+    </ul>
+  } @else if (isSequence) {
+    <div class="answers sequence">
+      <div class="answer-block correct-answer">
+        <span class="label">Correct order</span>
+        <ol>
+          @for (item of review.question.sequence_items; track item) {
+            <li>{{ item }}</li>
+          }
+        </ol>
+      </div>
+      <div class="answer-block team-answer">
+        <span class="label">Your order</span>
+        @if (teamSequence.length > 0) {
+          <ol>
+            @for (item of teamSequence; track $index) {
+              <li>{{ item }}</li>
+            }
+          </ol>
+        } @else {
+          <p class="empty">—</p>
+        }
+      </div>
+    </div>
+  } @else {
+    <div class="answers">
+      <div class="answer-block correct-answer">
+        <span class="label">Correct answer</span>
+        <p>{{ correctAnswerText }}</p>
+      </div>
+      <div class="answer-block team-answer">
+        <span class="label">Your answer</span>
+        <p [class.empty]="!review.teamAnswer">{{ review.teamAnswer ? teamAnswerText : '—' }}</p>
+      </div>
+    </div>
+  }
+</section>
