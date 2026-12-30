@@ -101,6 +101,31 @@
   color: #333;
 }
 
+.away-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: #fff4e5;
+  color: #8a5300;
+  cursor: help;
+
+  mat-icon {
+    font-size: 16px;
+    width: 16px;
+    height: 16px;
+  }
+
+  &.serious {
+    background: #fdecea;
+    color: #b3261e;
+  }
+}
+
 .answer-status {
   display: flex;
   align-items: center;

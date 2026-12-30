@@ -1,6 +1,7 @@
 import { Server, Socket } from 'socket.io';
 import { EventType } from '../entities/SessionEvent';
 import { ServiceFactory } from '../services/ServiceFactory';
+import { recordAway } from '../services/awayTracker';
 
 interface JoinSessionData {
   sessionCode: string;
@@ -248,6 +249,30 @@ export function setupSocketHandlers(io: Server) {
       } catch (error) {
         console.error('Error submitting answer:', error);
         socket.emit('error', { message: 'Failed to submit answer' });
+      }
+    });
+
+    // A team's quiz page was hidden while a question was open; shown to the presenter during the review
+    socket.on('away_report', async (data: { questionId?: string; awayMs?: number; awayCount?: number; wakeLockActive?: boolean }) => {
+      try {
+        const teamId = socket.data.teamId as string | undefined;
+        const sessionCode = socket.data.sessionCode as string | undefined;
+        if (!teamId || !sessionCode || typeof data?.questionId !== 'string') return;
+
+        const away = recordAway(data.questionId, teamId, {
+          awayMs: data.awayMs ?? 0,
+          awayCount: data.awayCount ?? 0,
+          wakeLockActive: data.wakeLockActive === true
+        });
+        // Only the presenter (the socket in the room without a team) needs this
+        const roomSockets = await io.in(sessionCode).fetchSockets();
+        for (const target of roomSockets) {
+          if (!target.data.teamId) {
+            target.emit('team_away', { teamId, questionId: data.questionId, away });
+          }
+        }
+      } catch (error) {
+        console.error('Error handling away report:', error);
       }
     });
 

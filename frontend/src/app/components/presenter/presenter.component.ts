@@ -23,6 +23,7 @@ import { PWAService } from '../../services/pwa.service';
 import { QuizSession } from '../../models/quiz-session.model';
 import { SessionConfiguration } from '../../models/session-configuration.model';
 import { QuizPreset } from '../../models/quiz-preset.model';
+import { AwayReport } from '../../models/away-report.model';
 import { Question } from '../../models/question.model';
 import { SocketService } from '../../services/socket.service';
 import { 
@@ -70,6 +71,7 @@ interface AnswerInfo {
   is_correct?: boolean;
   points_awarded: number;
   submitted_at: string;
+  away?: AwayReport | null;
 }
 
 @Component({
@@ -321,6 +323,18 @@ export class PresenterComponent implements OnInit, OnDestroy {
       .subscribe((data: unknown) => {
         console.log('Presenter received answer_received event:', data);
         this.handleAnswerSubmitted(data as { teamId: string; teamName: string; questionId: string });
+      });
+
+    // A team reported leaving the quiz page during a question; shown in the review, never scored
+    this.socketService.on('team_away')
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((data: unknown) => {
+        const { teamId, questionId, away } = data as { teamId: string; questionId: string; away: AwayReport };
+        for (const answer of [...this.currentAnswers, ...this.answers]) {
+          if (answer.team_id === teamId && answer.question_id === questionId) {
+            answer.away = away;
+          }
+        }
       });
 
     this.socketService.on('session-error')

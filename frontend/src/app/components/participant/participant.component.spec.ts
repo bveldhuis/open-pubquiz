@@ -336,4 +336,81 @@ describe('ParticipantComponent', () => {
     component.isTouchDevice = false;
     expect(component.isTouchDevice).toBe(false);
   });
+
+  describe('leaving the quiz page during a question', () => {
+    let hidden: boolean;
+
+    beforeEach(() => {
+      hidden = false;
+      spyOnProperty(document, 'hidden').and.callFake(() => hidden);
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date(2026, 11, 31, 22, 0, 0));
+      component.currentQuestion = { id: 'q1' } as Question;
+      component.isQuestionActive = true;
+      component.answerSubmitted = false;
+      mockSocketService.emit.calls.reset();
+    });
+
+    afterEach(() => jasmine.clock().uninstall());
+
+    function leaveFor(ms: number): void {
+      hidden = true;
+      component.onVisibilityChange();
+      jasmine.clock().tick(ms);
+      hidden = false;
+      component.onVisibilityChange();
+    }
+
+    function awayReports(): unknown[] {
+      return mockSocketService.emit.calls.allArgs().filter(([event]) => event === 'away_report').map(([, data]) => data);
+    }
+
+    it('reports the total time away and how often, before the team has answered', () => {
+      leaveFor(12000);
+      leaveFor(3000);
+
+      expect(awayReports()).toEqual([
+        { questionId: 'q1', awayMs: 12000, awayCount: 1, wakeLockActive: false },
+        { questionId: 'q1', awayMs: 15000, awayCount: 2, wakeLockActive: false }
+      ]);
+    });
+
+    it('tells the team about the cheat detection when it comes back, until dismissed', () => {
+      leaveFor(12400);
+      expect(component.awayNotice).toBe(12);
+
+      fixture.detectChanges();
+      const notice = (fixture.nativeElement as HTMLElement).querySelector('.away-notice');
+      expect(notice?.textContent).toContain('cheat detection');
+      expect(notice?.textContent).toContain('12s');
+
+      component.dismissAwayNotice();
+      expect(component.awayNotice).toBeNull();
+    });
+
+    it('does not count leaving after the team has answered', () => {
+      component.answerSubmitted = true;
+      leaveFor(20000);
+      expect(awayReports()).toEqual([]);
+      expect(component.awayNotice).toBeNull();
+    });
+
+    it('does not count leaving when no question is open', () => {
+      component.isQuestionActive = false;
+      leaveFor(20000);
+      expect(awayReports()).toEqual([]);
+    });
+
+    it('only counts time until the question ended', () => {
+      hidden = true;
+      component.onVisibilityChange();
+      jasmine.clock().tick(5000);
+      (component as unknown as { handleQuestionEnded(): void }).handleQuestionEnded();
+      jasmine.clock().tick(60000);
+      hidden = false;
+      component.onVisibilityChange();
+
+      expect(awayReports()).toEqual([{ questionId: 'q1', awayMs: 5000, awayCount: 1, wakeLockActive: false }]);
+    });
+  });
 });

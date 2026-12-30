@@ -1,5 +1,6 @@
 import { setupSocketHandlers } from '../socket/socketHandlers';
 import { ServiceFactory } from '../services/ServiceFactory';
+import { getAway, clearAwayReports } from '../services/awayTracker';
 
 jest.mock('../services/ServiceFactory');
 
@@ -108,5 +109,37 @@ describe('Socket review broadcasting', () => {
     rejoining.emit.mockClear();
     await rejoining.handlers['join_session']({ sessionCode: 'ABC123', teamName: 'Team 2' });
     expect(rejoining.emit).not.toHaveBeenCalledWith('review_question', expect.anything());
+  });
+
+  describe('away reports', () => {
+    beforeEach(() => clearAwayReports());
+
+    it('stores the report for the reporting team and tells only the presenter', async () => {
+      const presenter = createSocket({ sessionCode: 'ABC123' });
+      const team1 = createSocket({ sessionCode: 'ABC123', teamId: 't1' });
+      const team2 = createSocket({ sessionCode: 'ABC123', teamId: 't2' });
+      roomSockets = [presenter, team1, team2];
+      connect(team1);
+
+      // teamId in the payload is ignored: the socket's own team is used
+      await team1.handlers['away_report']({ questionId: 'q1', teamId: 't2', awayMs: 15000.7, awayCount: 2, wakeLockActive: true });
+
+      const away = { awayMs: 15001, awayCount: 2, wakeLockActive: true };
+      expect(getAway('q1', 't1')).toEqual(away);
+      expect(getAway('q1', 't2')).toBeUndefined();
+      expect(presenter.emit).toHaveBeenCalledWith('team_away', { teamId: 't1', questionId: 'q1', away });
+      expect(team2.emit).not.toHaveBeenCalledWith('team_away', expect.anything());
+    });
+
+    it('ignores reports from sockets that are not a team', async () => {
+      const presenter = createSocket({ sessionCode: 'ABC123' });
+      roomSockets = [presenter];
+      connect(presenter);
+
+      await presenter.handlers['away_report']({ questionId: 'q1', awayMs: 5000, awayCount: 1 });
+
+      expect(getAway('q1', 'undefined')).toBeUndefined();
+      expect(presenter.emit).not.toHaveBeenCalledWith('team_away', expect.anything());
+    });
   });
 });

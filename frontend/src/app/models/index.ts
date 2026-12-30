@@ -14,6 +14,7 @@ export * from './user-session.model';
 
 // Answer related interfaces
 export * from './answer.model';
+export * from './away-report.model';
 export * from './sequence-answer.model';
 export * from './review-answer.model';
 

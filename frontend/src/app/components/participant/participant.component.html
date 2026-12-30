@@ -22,6 +22,22 @@
     </div>
   }
 
+  <!-- Shown after coming back to the quiz while a question was open and not yet answered -->
+  @if (awayNotice !== null) {
+    <div class="away-notice-backdrop" @fadeInUp>
+      <section class="away-notice" role="alertdialog" aria-labelledby="away-notice-title" aria-describedby="away-notice-text">
+        <mat-icon class="away-notice-icon" aria-hidden="true">visibility_off</mat-icon>
+        <h2 id="away-notice-title">You left the quiz</h2>
+        <p id="away-notice-text">
+          This quiz has cheat detection. You were away for {{ awayNotice }}s while this question was open,
+          and the quizmaster can see that when reviewing the answers.
+        </p>
+        <p class="away-notice-rule">Please don't switch to other apps or tabs until you have answered.</p>
+        <button mat-raised-button color="primary" class="touch-friendly" (click)="dismissAwayNotice()">OK, got it</button>
+      </section>
+    </div>
+  }
+
   <main id="main-content" class="participant-content">
     <!-- Team Info Header -->
     <header class="team-info" @scaleIn>

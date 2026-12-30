@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { ServiceFactory } from '../services/ServiceFactory';
+import { getAway } from '../services/awayTracker';
 
 const router = Router();
 const serviceFactory = ServiceFactory.getInstance();
@@ -148,7 +149,10 @@ router.get('/question/:questionId', async (req, res) => {
 
     const answers = await answerService.getAnswersForQuestion(questionId);
 
-    return res.json({ answers });
+    // Attach how long each team was away from the quiz page during this question (review hint only)
+    return res.json({
+      answers: answers.map(answer => ({ ...answer, away: getAway(questionId, answer.team_id) ?? null }))
+    });
   } catch (error) {
     console.error('Error fetching answers:', error);
     return res.status(500).json({ error: 'Failed to fetch answers' });

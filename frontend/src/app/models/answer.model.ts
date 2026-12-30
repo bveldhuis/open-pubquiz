@@ -1,5 +1,6 @@
 import { Team } from './team.model';
 import { SequenceAnswer } from './sequence-answer.model';
+import { AwayReport } from './away-report.model';
 
 export interface Answer {
   id: string;
@@ -11,4 +12,5 @@ export interface Answer {
   submitted_at: string;
   team?: Team;
   sequenceAnswers?: SequenceAnswer[];
+  away?: AwayReport | null;
 }
